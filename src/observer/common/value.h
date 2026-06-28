@@ -102,6 +102,9 @@ public:
   int      length() const { return length_; }
   AttrType attr_type() const { return attr_type_; }
 
+  /// @brief 返回向量的维度（float 个数），仅VECTORS类型有效
+  int vector_dim() const { return length_ / static_cast<int>(sizeof(float)); }
+
 public:
   /**
    * 获取对应的值
@@ -132,6 +135,6 @@ private:
     char   *pointer_value_;
   } value_ = {.int_value_ = 0};
 
-  /// 是否申请并占有内存, 目前对于 CHARS 类型 own_data_ 为true, 其余类型 own_data_ 为false
+  /// 是否申请并占有内存, 目前对于 CHARS 类型和 VECTORS 类型 own_data_ 为true
   bool own_data_ = false;
 };

@@ -50,6 +50,23 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   return expr;
 }
 
+FunctionExpr *create_function_expression(const char *func_name,
+                                          Expression *left,
+                                          Expression *right,
+                                          const char *sql_string,
+                                          YYLTYPE *llocp)
+{
+  FunctionExpr::Type func_type;
+  RC rc = FunctionExpr::type_from_string(func_name, func_type);
+  if (OB_FAIL(rc)) {
+    return nullptr;
+  }
+  FunctionExpr *expr = new FunctionExpr(func_type,
+      unique_ptr<Expression>(left), unique_ptr<Expression>(right));
+  expr->set_name(token_name(sql_string, llocp));
+  return expr;
+}
+
 %}
 
 %define api.pure full
@@ -568,6 +585,13 @@ expression:
     }
     | aggregate_expression {
       $$ = $1;
+    }
+    | ID LBRACE expression COMMA expression RBRACE {
+      $$ = create_function_expression($1, $3, $5, sql_string, &@$);
+      if ($$ == nullptr) {
+        yyerror(&@$, sql_string, sql_result, scanner, "unsupported function");
+        YYERROR;
+      }
     }
     ;
 

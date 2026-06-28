@@ -28,5 +28,12 @@ public:
   RC subtract(const Value &left, const Value &right, Value &result) const override { return RC::UNIMPLEMENTED; }
   RC multiply(const Value &left, const Value &right, Value &result) const override { return RC::UNIMPLEMENTED; }
 
-  RC to_string(const Value &val, string &result) const override { return RC::UNIMPLEMENTED; }
+  RC to_string(const Value &val, string &result) const override;
+  RC set_value_from_str(Value &val, const string &data) const override;
+  RC cast_to(const Value &val, AttrType type, Value &result) const override;
+
+  /// @brief 从字符串解析向量数据
+  /// @param str 形如 "[1.0, 2.0, 3.0]" 的字符串
+  /// @param result 输出的向量 Value
+  static RC from_string(const string &str, Value &result);
 };

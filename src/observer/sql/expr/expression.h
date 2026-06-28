@@ -47,6 +47,7 @@ enum class ExprType
   CONJUNCTION,  ///< 多个表达式使用同一种关系(AND或OR)来联结
   ARITHMETIC,   ///< 算术运算
   AGGREGATION,  ///< 聚合运算
+  FUNCTION,     ///< 标量函数
 };
 
 /**
@@ -527,4 +528,50 @@ public:
 private:
   Type                   aggregate_type_;
   unique_ptr<Expression> child_;
+};
+
+/**
+ * @brief 标量函数表达式 (例如 COSINE, DOT, EUCLIDEAN)
+ * @ingroup Expression
+ */
+class FunctionExpr : public Expression
+{
+public:
+  enum class Type
+  {
+    COSINE,
+    DOT,
+    EUCLIDEAN,
+  };
+
+public:
+  FunctionExpr(Type type, unique_ptr<Expression> left, unique_ptr<Expression> right);
+  virtual ~FunctionExpr() = default;
+
+  unique_ptr<Expression> copy() const override
+  {
+    return make_unique<FunctionExpr>(func_type_, left_->copy(), right_->copy());
+  }
+
+  ExprType type() const override { return ExprType::FUNCTION; }
+  AttrType value_type() const override { return AttrType::FLOATS; }
+  int      value_length() const override { return static_cast<int>(sizeof(float)); }
+
+  RC get_value(const Tuple &tuple, Value &value) const override;
+  RC get_column(Chunk &chunk, Column &column) override;
+  RC try_get_value(Value &value) const override;
+
+  static RC type_from_string(const char *type_str, Type &type);
+
+  Type func_type() const { return func_type_; }
+  unique_ptr<Expression> &left() { return left_; }
+  unique_ptr<Expression> &right() { return right_; }
+
+private:
+  RC compute_distance(const Value &left_val, const Value &right_val, Value &result) const;
+
+private:
+  Type                   func_type_;
+  unique_ptr<Expression> left_;
+  unique_ptr<Expression> right_;
 };

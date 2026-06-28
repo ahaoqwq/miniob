@@ -12,6 +12,9 @@ See the Mulan PSL v2 for more details. */
 // Created by Wangyunlai on 2022/07/05.
 //
 
+#include <cmath>
+
+#include "common/type/vector_type.h"
 #include "sql/expr/expression.h"
 #include "sql/expr/tuple.h"
 #include "sql/expr/arithmetic_operator.hpp"
@@ -627,4 +630,187 @@ RC AggregateExpr::type_from_string(const char *type_str, AggregateExpr::Type &ty
     rc = RC::INVALID_ARGUMENT;
   }
   return rc;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FunctionExpr::FunctionExpr(Type type, unique_ptr<Expression> left, unique_ptr<Expression> right)
+    : func_type_(type), left_(std::move(left)), right_(std::move(right))
+{}
+
+RC FunctionExpr::type_from_string(const char *type_str, FunctionExpr::Type &type)
+{
+  RC rc = RC::SUCCESS;
+  if (0 == strcasecmp(type_str, "cosine")) {
+    type = Type::COSINE;
+  } else if (0 == strcasecmp(type_str, "dot")) {
+    type = Type::DOT;
+  } else if (0 == strcasecmp(type_str, "euclidean")) {
+    type = Type::EUCLIDEAN;
+  } else {
+    rc = RC::INVALID_ARGUMENT;
+  }
+  return rc;
+}
+
+RC FunctionExpr::compute_distance(const Value &left_val, const Value &right_val, Value &result) const
+{
+  // Auto-convert CHARS arguments to VECTORS
+  Value left_vec, right_vec;
+  RC rc;
+
+  if (left_val.attr_type() == AttrType::VECTORS) {
+    left_vec = left_val;
+  } else if (left_val.attr_type() == AttrType::CHARS) {
+    rc = VectorType::from_string(left_val.get_string(), left_vec);
+    if (OB_FAIL(rc)) {
+      LOG_WARN("FunctionExpr: failed to convert left argument from string to vector");
+      return rc;
+    }
+  } else {
+    LOG_WARN("FunctionExpr: left argument must be VECTORS or CHARS, got %s",
+             attr_type_to_string(left_val.attr_type()));
+    return RC::INVALID_ARGUMENT;
+  }
+
+  if (right_val.attr_type() == AttrType::VECTORS) {
+    right_vec = right_val;
+  } else if (right_val.attr_type() == AttrType::CHARS) {
+    rc = VectorType::from_string(right_val.get_string(), right_vec);
+    if (OB_FAIL(rc)) {
+      LOG_WARN("FunctionExpr: failed to convert right argument from string to vector");
+      return rc;
+    }
+  } else {
+    LOG_WARN("FunctionExpr: right argument must be VECTORS or CHARS, got %s",
+             attr_type_to_string(right_val.attr_type()));
+    return RC::INVALID_ARGUMENT;
+  }
+
+  int left_dim  = left_vec.vector_dim();
+  int right_dim = right_vec.vector_dim();
+  if (left_dim != right_dim) {
+    LOG_WARN("FunctionExpr: vector dimensions mismatch: %d vs %d", left_dim, right_dim);
+    return RC::INVALID_ARGUMENT;
+  }
+
+  const float *lv = reinterpret_cast<const float *>(left_vec.data());
+  const float *rv = reinterpret_cast<const float *>(right_vec.data());
+  int dim = left_dim;
+
+  float distance = 0.0f;
+  switch (func_type_) {
+    case Type::COSINE: {
+      float dot = 0.0f, norm_l = 0.0f, norm_r = 0.0f;
+      for (int i = 0; i < dim; i++) {
+        dot    += lv[i] * rv[i];
+        norm_l += lv[i] * lv[i];
+        norm_r += rv[i] * rv[i];
+      }
+      float denom = std::sqrt(norm_l) * std::sqrt(norm_r);
+      if (denom < 1e-9f) {
+        distance = 0.0f;
+      } else {
+        distance = dot / denom;
+      }
+    } break;
+    case Type::DOT: {
+      float dot = 0.0f;
+      for (int i = 0; i < dim; i++) {
+        dot += lv[i] * rv[i];
+      }
+      distance = dot;
+    } break;
+    case Type::EUCLIDEAN: {
+      float sum_sq = 0.0f;
+      for (int i = 0; i < dim; i++) {
+        float d = lv[i] - rv[i];
+        sum_sq += d * d;
+      }
+      distance = std::sqrt(sum_sq);
+    } break;
+    default: {
+      LOG_WARN("FunctionExpr: unknown function type");
+      return RC::INTERNAL;
+    }
+  }
+
+  result.set_float(distance);
+  return RC::SUCCESS;
+}
+
+RC FunctionExpr::get_value(const Tuple &tuple, Value &value) const
+{
+  Value left_value;
+  Value right_value;
+
+  RC rc = left_->get_value(tuple, left_value);
+  if (rc != RC::SUCCESS) {
+    LOG_WARN("FunctionExpr: failed to get left value. rc=%s", strrc(rc));
+    return rc;
+  }
+
+  rc = right_->get_value(tuple, right_value);
+  if (rc != RC::SUCCESS) {
+    LOG_WARN("FunctionExpr: failed to get right value. rc=%s", strrc(rc));
+    return rc;
+  }
+
+  return compute_distance(left_value, right_value, value);
+}
+
+RC FunctionExpr::get_column(Chunk &chunk, Column &column)
+{
+  RC rc = RC::SUCCESS;
+  if (pos_ != -1) {
+    column.reference(chunk.column(pos_));
+    return rc;
+  }
+
+  Column left_column;
+  Column right_column;
+
+  rc = left_->get_column(chunk, left_column);
+  if (rc != RC::SUCCESS) {
+    LOG_WARN("FunctionExpr: failed to get left column. rc=%s", strrc(rc));
+    return rc;
+  }
+
+  rc = right_->get_column(chunk, right_column);
+  if (rc != RC::SUCCESS) {
+    LOG_WARN("FunctionExpr: failed to get right column. rc=%s", strrc(rc));
+    return rc;
+  }
+
+  int count = max(left_column.count(), right_column.count());
+  column.init(AttrType::FLOATS, static_cast<int>(sizeof(float)), count);
+
+  for (int i = 0; i < count; i++) {
+    Value left_val  = left_column.get_value(i);
+    Value right_val = right_column.get_value(i);
+    Value result_val;
+    rc = compute_distance(left_val, right_val, result_val);
+    if (rc != RC::SUCCESS) {
+      return rc;
+    }
+    column.append_value(result_val);
+  }
+  return rc;
+}
+
+RC FunctionExpr::try_get_value(Value &value) const
+{
+  Value left_value;
+  Value right_value;
+
+  RC rc = left_->try_get_value(left_value);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
+
+  rc = right_->try_get_value(right_value);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
+
+  return compute_distance(left_value, right_value, value);
 }
